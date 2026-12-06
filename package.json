@@ -1,0 +1,49 @@
+{
+	"name": "@tenkaicloud/acme",
+	"version": "0.1.0",
+	"description": "An ACME client for Node.js, on node:crypto and fetch, limited to what Tenkai needs",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/TenkaiCloud/acme.git"
+	},
+	"keywords": [
+		"acme",
+		"letsencrypt",
+		"rfc8555",
+		"ari",
+		"certificates"
+	],
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./build/index.d.ts",
+			"default": "./build/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"build"
+	],
+	"engines": {
+		"node": ">=24.0.0"
+	},
+	"scripts": {
+		"build": "rm -rf build && tsrs -p tsconfig.build.json",
+		"test": "node --import=@poppinss/ts-exec --test 'test/*.test.ts'",
+		"lint": "oxlint",
+		"lint:fix": "oxlint --fix",
+		"format": "oxfmt --write .",
+		"typecheck": "tsrs --noEmit",
+		"prepublishOnly": "yarn build"
+	},
+	"devDependencies": {
+		"@boringnode/tooling": "0.1.0",
+		"@poppinss/ts-exec": "1.5.2",
+		"@types/node": "^24.0.0",
+		"oxfmt": "^0.80.0",
+		"oxlint": "1.95.0",
+		"tsrs": "7.1.0-beta.tsrs9"
+	},
+	"packageManager": "yarn@4.18.1"
+}
