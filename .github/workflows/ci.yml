@@ -42,4 +42,3 @@ jobs:
           npm pack --pack-destination /tmp/pack
           cd /tmp/smoke && npm init -y >/dev/null && npm install --no-audit --no-fund /tmp/pack/*.tgz
           node --input-type=module -e "import { AcmeClient, AcmeError, certificateId, createCsr } from '@tenkaicloud/acme'; for (const f of [AcmeClient, AcmeError, certificateId, createCsr]) if (typeof f !== 'function') process.exit(1)"
-
