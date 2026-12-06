@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,30 +43,3 @@ jobs:
           cd /tmp/smoke && npm init -y >/dev/null && npm install --no-audit --no-fund /tmp/pack/*.tgz
           node --input-type=module -e "import { AcmeClient, AcmeError, certificateId, createCsr } from '@tenkaicloud/acme'; for (const f of [AcmeClient, AcmeError, certificateId, createCsr]) if (typeof f !== 'function') process.exit(1)"
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v5
-      - name: Check the tag matches the package version
-        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
-          package-manager-cache: false
-          registry-url: https://registry.npmjs.org
-      - run: corepack enable
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: yarn
-      - run: yarn install --immutable
-      # `prepublishOnly` builds the package.
-      - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

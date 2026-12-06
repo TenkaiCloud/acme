@@ -35,7 +35,8 @@
 		"lint:fix": "oxlint --fix",
 		"format": "oxfmt --write .",
 		"typecheck": "tsrs --noEmit",
-		"prepublishOnly": "yarn build"
+		"prepublishOnly": "yarn build",
+		"release": "release-it"
 	},
 	"devDependencies": {
 		"@boringnode/tooling": "0.1.0",
@@ -43,7 +44,28 @@
 		"@types/node": "^24.0.0",
 		"oxfmt": "^0.80.0",
 		"oxlint": "1.95.0",
+		"release-it": "^21.1.1",
 		"tsrs": "7.1.0-beta.tsrs9"
+	},
+	"publishConfig": {
+		"access": "public",
+		"tag": "latest",
+		"provenance": true
+	},
+	"release-it": {
+		"git": {
+			"commitMessage": "chore(release): ${version}",
+			"tagAnnotation": "v${version}",
+			"tagName": "v${version}"
+		},
+		"github": {
+			"release": true,
+			"releaseName": "v${version}"
+		},
+		"npm": {
+			"publish": true,
+			"skipChecks": true
+		}
 	},
 	"packageManager": "yarn@4.18.1"
 }
