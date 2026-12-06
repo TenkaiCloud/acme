@@ -246,11 +246,14 @@ function timestamp(value: unknown, path: string): Date {
 		[carried.getUTCMonth(), carried.getUTCDate(), carried.getUTCHours(), carried.getUTCMinutes()].join() ===
 		[month - 1, day, hour, minute].join();
 
-	if (!parts || !inRange) {
+	// The offset is not checked above: `+99:99` matches the syntax, and reads as an invalid date.
+	const date = new Date(text(value, path));
+
+	if (!parts || !inRange || Number.isNaN(date.getTime())) {
 		throw new Malformed(`${path} is not an RFC 3339 date-time`);
 	}
 
-	return new Date(text(value, path));
+	return date;
 }
 
 /**
@@ -262,7 +265,7 @@ export function renewalInfo(body: Fields, retryAfterMs: number | null): RenewalI
 	const start = timestamp(window.start, 'suggestedWindow.start');
 	const end = timestamp(window.end, 'suggestedWindow.end');
 
-	if (end.getTime() <= start.getTime()) {
+	if (!(end.getTime() > start.getTime())) {
 		throw new Malformed('suggestedWindow must have valid dates with end after start');
 	}
 

@@ -169,6 +169,9 @@ test('rejects a renewal window the CA answers unusable as INVALID_RESPONSE', asy
 		JSON.stringify({ suggestedWindow: { start: '2030-01-01T00:00:00Z', end: '2030-01-01T00:00:00Z' } }),
 		JSON.stringify({ suggestedWindow: { start: '2030-02-30T00:00:00Z', end: '2030-03-05T00:00:00Z' } }),
 		JSON.stringify({ suggestedWindow: { start: '2030', end: '2031' } }),
+		// The syntax of RFC 3339, with an offset no date can have.
+		JSON.stringify({ suggestedWindow: { start: '2030-01-01T00:00:00+99:99', end: '2030-01-02T00:00:00Z' } }),
+		JSON.stringify({ suggestedWindow: { start: '2030-01-01T00:00:00Z', end: '2030-01-02T00:00:00+25:00' } }),
 	];
 
 	for (const answer of answers) {

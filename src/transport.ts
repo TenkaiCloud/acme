@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, sign, type KeyObject } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { decodeAnswer, decodeProblem, directory, type Directory } from './decode.js';
 import { AcmeError } from './errors.js';
 
@@ -30,6 +31,10 @@ const badNonce = 'urn:ietf:params:acme:error:badNonce';
 // A nonce is base64url without padding (RFC 8555, section 6.5.1).
 const nonceSyntax = /^[\w-]+$/u;
 const encode = (text: string) => Buffer.from(text).toString('base64url');
+
+// SAFETY: package.json sits one level above both src/ and build/, and has a version.
+const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
+const userAgent = `tenkaicloud-acme/${version} node/${process.versions.node}`;
 
 /**
  * The key that signs the requests of an account. A request names the account by its URL once the CA gave
@@ -84,7 +89,8 @@ export class Signer {
 export class Transport {
 	readonly #directoryUrl: string;
 	readonly #requestTimeout: number;
-	#directory: Directory | null = null;
+	/** The directory, or the read of it in flight, so concurrent requests read it once. A failed read is forgotten. */
+	#directory: Promise<Directory> | null = null;
 	#nonce: string | null = null;
 
 	constructor(directoryUrl: string, requestTimeout: number) {
@@ -97,12 +103,32 @@ export class Transport {
 			throw aborted(signal);
 		}
 
+		// The read is shared, so it does not take the signal of the call that started it: each call waits
+		// for it with its own signal, and the request timeout bounds it.
+		const read =
+			this.#directory ??
+			this.send(this.#directoryUrl, { method: 'GET' }).then((answer) =>
+				decodeAnswer(answer, this.#directoryUrl, directory),
+			);
+
 		if (!this.#directory) {
-			const answer = await this.send(this.#directoryUrl, { method: 'GET' }, signal);
-			this.#directory = decodeAnswer(answer, this.#directoryUrl, directory);
+			this.#directory = read;
+			read.catch(() => {
+				if (this.#directory === read) {
+					this.#directory = null;
+				}
+			});
 		}
 
-		return this.#directory;
+		if (!signal) {
+			return read;
+		}
+
+		return new Promise((resolve, reject) => {
+			const abort = () => reject(aborted(signal));
+			signal.addEventListener('abort', abort, { once: true });
+			read.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+		});
 	}
 
 	/** Sends a request signed by `signer`. */
@@ -163,7 +189,7 @@ export class Transport {
 		const timeout = this.#requestTimeout > 0 ? AbortSignal.timeout(this.#requestTimeout) : undefined;
 		const signals = [signal, timeout].filter((candidate) => candidate !== undefined);
 		const headers = new Headers(init.headers);
-		headers.set('user-agent', `tenkaicloud-acme node/${process.versions.node}`);
+		headers.set('user-agent', userAgent);
 		let response: Response;
 		let body: string;
 

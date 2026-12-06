@@ -8,6 +8,7 @@ import {
 	renewalInfo,
 	type Authorization,
 	type Challenge,
+	type Directory,
 	type Identifier,
 	type Order,
 	type RenewalInfo,
@@ -93,6 +94,16 @@ export class AcmeClient {
 		);
 
 		return new Account(this.#transport, key, location(answer, newAccount));
+	}
+
+	/**
+	 * Reads the directory of the CA, once: later calls, and calls made while the first read is in flight,
+	 * share its result. A failed read is not kept, so the next call reads again. Every other method reads
+	 * it as needed; call it first to tell an unreadable directory from an unreadable answer to the request
+	 * that follows.
+	 */
+	directory(options: CallOptions = {}): Promise<Directory> {
+		return this.#transport.directory(options.signal);
 	}
 
 	/** Returns an `Account` for an existing account `url` and `key` without making a request. Throws `INVALID_KEY` synchronously if `key` is invalid. */

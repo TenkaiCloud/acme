@@ -215,6 +215,39 @@ test('sends nothing more once the signal aborts between two requests of one call
 	);
 });
 
+test('reads the directory once for concurrent calls, and again after a failed read', async (t) => {
+	let failures = 1;
+
+	const ca = await fakeCa(t, async (request, response) => {
+		if (request.path === '/dir' && failures > 0) {
+			failures -= 1;
+			response.writeHead(503);
+			response.end();
+		} else if (request.path === '/dir') {
+			// Holds the answer, so every call below asks while the read is in flight.
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	});
+
+	const client = new AcmeClient(ca);
+	const failed = await rejection(client.directory());
+	const controller = new AbortController();
+	const pending = [client.directory(), client.directory({ signal: controller.signal }), client.renewalInfo('a.b')];
+	controller.abort(new Error('stop'));
+
+	const [first, aborted, information] = await Promise.allSettled(pending);
+
+	assert.equal(failed.code, 'UNAVAILABLE');
+	assert.equal(first.status === 'fulfilled' && first.value.newOrder, `${ca.url}/order`);
+	// Its own signal stops one call, not the read the others wait for.
+	assert.equal(aborted.status === 'rejected' && aborted.reason.code, 'ABORTED');
+	assert.equal(information.status, 'rejected');
+	assert.deepEqual(
+		ca.received.map(({ path }) => path),
+		['/dir', '/dir', '/renewal-info/a.b'],
+	);
+});
+
 test('an aborted signal sends no request at all', async (t) => {
 	const ca = await fakeCa(t, () => {});
 

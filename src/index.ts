@@ -19,6 +19,6 @@ export type { CallOptions, ClientOptions, NewAccountOptions, NewOrderOptions } f
 
 export type { PrivateKey } from './crypto.js';
 
-export type { Authorization, Challenge, Identifier, Order, RenewalInfo } from './decode.js';
+export type { Authorization, Challenge, Directory, Identifier, Order, RenewalInfo } from './decode.js';
 
 export type { AcmeErrorCode, Problem } from './errors.js';
