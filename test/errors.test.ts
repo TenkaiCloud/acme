@@ -232,16 +232,18 @@ test('reads the directory once for concurrent calls, and again after a failed re
 	const client = new AcmeClient(ca);
 	const failed = await rejection(client.directory());
 	const controller = new AbortController();
-	const pending = [client.directory(), client.directory({ signal: controller.signal }), client.renewalInfo('a.b')];
+	const reading = client.directory();
+	const abortedReading = rejection(client.directory({ signal: controller.signal }));
+	const informationReading = rejection(client.renewalInfo('a.b'));
 	controller.abort(new Error('stop'));
-
-	const [first, aborted, information] = await Promise.allSettled(pending);
+	const [read, aborted, information] = await Promise.all([reading, abortedReading, informationReading]);
 
 	assert.equal(failed.code, 'UNAVAILABLE');
-	assert.equal(first.status === 'fulfilled' && first.value.newOrder, `${ca.url}/order`);
+	assert.equal(read.newOrder, `${ca.url}/order`);
 	// Its own signal stops one call, not the read the others wait for.
-	assert.equal(aborted.status === 'rejected' && aborted.reason.code, 'ABORTED');
-	assert.equal(information.status, 'rejected');
+	assert.equal(aborted.code, 'ABORTED');
+	// The fake CA has no window: the call got past the shared directory.
+	assert.equal(information.code, 'REFUSED');
 	assert.deepEqual(
 		ca.received.map(({ path }) => path),
 		['/dir', '/dir', '/renewal-info/a.b'],
