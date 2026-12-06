@@ -1,6 +1,0 @@
-{
-  "servicePorts": {
-    "challtestsrv": 30615,
-    "pebble": 32536
-  }
-}
