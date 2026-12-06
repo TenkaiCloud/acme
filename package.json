@@ -30,7 +30,7 @@
 	},
 	"scripts": {
 		"build": "rm -rf build && tsrs -p tsconfig.build.json",
-		"test": "node --import=@poppinss/ts-exec --test 'test/*.test.ts'",
+		"test": "node --import=@poppinss/ts-exec --test --test-timeout=30000 'test/*.test.ts'",
 		"lint": "oxlint",
 		"lint:fix": "oxlint --fix",
 		"format": "oxfmt --write .",

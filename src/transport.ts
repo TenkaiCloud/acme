@@ -26,6 +26,9 @@ export interface SignedRequest {
 }
 
 const badNonce = 'urn:ietf:params:acme:error:badNonce';
+
+// A nonce is base64url without padding (RFC 8555, section 6.5.1).
+const nonceSyntax = /^[\w-]+$/u;
 const encode = (text: string) => Buffer.from(text).toString('base64url');
 
 /**
@@ -55,7 +58,7 @@ export class Signer {
 
 	/** The request as a flattened JWS (RFC 8555, section 6.2). */
 	jws(url: string, nonce: string, payload: string) {
-		const name = this.kid ? { kid: this.kid } : { jwk: this.#jwk };
+		const name = this.kid === null ? { jwk: this.#jwk } : { kid: this.kid };
 		const protectedHeader = encode(JSON.stringify({ alg: 'ES256', nonce, url, ...name }));
 		const encodedPayload = encode(payload);
 
@@ -73,9 +76,10 @@ export class Signer {
 }
 
 /**
- * The HTTP side of one CA: its directory, read once, and the nonce of its last answer. It sends each
- * request once, except a signed one the CA refuses with `badNonce`, which it sends again once with the
- * nonce of that refusal (RFC 8555, section 6.5).
+ * The HTTP side of one CA: its directory, read once, and the nonce of the last answer to a signed request.
+ * Each signed request takes that nonce, or asks newNonce for its own, so two requests never share one. It
+ * sends each request once, except a signed one the CA refuses with `badNonce`, which it sends again once
+ * (RFC 8555, section 6.5).
  */
 export class Transport {
 	readonly #directoryUrl: string;
@@ -89,9 +93,13 @@ export class Transport {
 	}
 
 	async directory(signal?: AbortSignal): Promise<Directory> {
+		if (signal?.aborted) {
+			throw aborted(signal);
+		}
+
 		if (!this.#directory) {
 			const answer = await this.send(this.#directoryUrl, { method: 'GET' }, signal);
-			this.#directory = decodeAnswer(answer.body, this.#directoryUrl, directory);
+			this.#directory = decodeAnswer(answer, this.#directoryUrl, directory);
 		}
 
 		return this.#directory;
@@ -107,14 +115,18 @@ export class Transport {
 		}
 
 		for (let attempt = 1; ; attempt++) {
-			const nonce = this.#nonce ?? (await this.#newNonce(newNonce, signal));
+			// Taken before any await, so a concurrent request cannot take the same nonce.
+			const spare = this.#nonce;
 			this.#nonce = null;
+			const nonce = spare ?? (await this.#newNonce(newNonce, signal));
 			const body = signer.jws(request.url, nonce, request.payload);
 
 			try {
 				return await this.send(request.url, { method: 'POST', headers, body }, signal);
 			} catch (error) {
-				if (attempt === 1 && error instanceof AcmeError && error.problem?.type === badNonce) {
+				const refusedNonce = error instanceof AcmeError && error.status === 400 && error.problem?.type === badNonce;
+
+				if (attempt === 1 && refusedNonce) {
 					continue;
 				}
 
@@ -123,19 +135,24 @@ export class Transport {
 		}
 	}
 
+	/** A nonce of its own, from newNonce: it is never left for another request. */
 	async #newNonce(url: string, signal?: AbortSignal) {
-		await this.send(url, { method: 'HEAD' }, signal);
-		const nonce = this.#nonce;
+		const answer = await this.send(url, { method: 'HEAD' }, signal);
+		const nonce = answer.headers.get('replay-nonce');
 
-		if (!nonce) {
-			throw new AcmeError('INVALID_RESPONSE', `CA responded to ${url} without a Replay-Nonce header`);
+		if (!nonce || !nonceSyntax.test(nonce)) {
+			throw new AcmeError('INVALID_RESPONSE', `CA responded to ${url} without a valid Replay-Nonce header`, {
+				status: answer.status,
+				retryAfterMs: answer.retryAfterMs,
+			});
 		}
 
 		return nonce;
 	}
 
 	/**
-	 * Sends a single HTTP request and stores any returned `Replay-Nonce`. Throws `ABORTED` when the signal
+	 * Sends a single HTTP request, without following redirects, and keeps the `Replay-Nonce` of the answer to
+	 * a signed request for the next one. Throws `ABORTED` when the signal
 	 * aborts, `UNAVAILABLE` on network errors, timeouts, or 5xx responses, and `REFUSED` on 4xx responses.
 	 */
 	async send(url: string, init: RequestInit, signal?: AbortSignal): Promise<Answer> {
@@ -146,12 +163,13 @@ export class Transport {
 		const timeout = this.#requestTimeout > 0 ? AbortSignal.timeout(this.#requestTimeout) : undefined;
 		const signals = [signal, timeout].filter((candidate) => candidate !== undefined);
 		const headers = new Headers(init.headers);
-		headers.set('user-agent', '@tenkaicloud/acme');
+		headers.set('user-agent', `tenkaicloud-acme node/${process.versions.node}`);
 		let response: Response;
 		let body: string;
 
 		try {
-			response = await fetch(url, { ...init, headers, signal: AbortSignal.any(signals) });
+			// A redirect would send the JWS to a URL it was not signed for (RFC 8555, section 6.4): it is refused below.
+			response = await fetch(url, { ...init, headers, redirect: 'manual', signal: AbortSignal.any(signals) });
 			body = await response.text();
 		} catch (error) {
 			if (signal?.aborted) {
@@ -165,12 +183,17 @@ export class Transport {
 			throw new AcmeError('UNAVAILABLE', message, { cause: error });
 		}
 
-		this.#nonce = response.headers.get('replay-nonce') ?? this.#nonce;
+		const nonce = response.headers.get('replay-nonce');
+
+		if (init.method === 'POST' && nonce && nonceSyntax.test(nonce)) {
+			this.#nonce = nonce;
+		}
+
 		const retryAfter = retryAfterMs(response.headers.get('retry-after'), new Date());
 
 		if (response.status >= 400) {
 			const problem = decodeProblem(body);
-			const message = problem?.detail ?? `CA responded with ${response.status} to ${init.method} ${url}`;
+			const message = problem?.detail || `CA responded with ${response.status} to ${init.method} ${url}`;
 			const code = response.status >= 500 ? 'UNAVAILABLE' : 'REFUSED';
 
 			throw new AcmeError(code, message, { status: response.status, problem, retryAfterMs: retryAfter });
@@ -180,9 +203,7 @@ export class Transport {
 			throw new AcmeError(
 				'INVALID_RESPONSE',
 				`CA responded with unexpected status ${response.status} to ${init.method} ${url}`,
-				{
-					status: response.status,
-				},
+				{ status: response.status, retryAfterMs: retryAfter },
 			);
 		}
 
@@ -193,6 +214,8 @@ export class Transport {
 const aborted = (signal: AbortSignal) =>
 	new AcmeError('ABORTED', 'The ACME request was aborted', { cause: signal.reason });
 
+const httpDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/u;
+
 /** Reads a `Retry-After` header, in seconds or as an HTTP date. Null when there is none, or an unreadable one. */
 export function retryAfterMs(value: string | null, now: Date): number | null {
 	const trimmed = value?.trim() ?? '';
@@ -201,7 +224,8 @@ export function retryAfterMs(value: string | null, now: Date): number | null {
 		return Number(trimmed) * 1000;
 	}
 
-	const date = trimmed === '' ? Number.NaN : Date.parse(trimmed);
+	// Only an IMF-fixdate, as RFC 9110 (section 5.6.7) asks a server to send: `Date.parse()` alone reads `-1` as a date.
+	const date = httpDate.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
 
 	return Number.isNaN(date) ? null : Math.max(0, date - now.getTime());
 }

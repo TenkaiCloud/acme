@@ -1,8 +1,9 @@
 // The certificate identifiers of ARI, on certificates made by OpenSSL (`test/fixtures`).
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { certificateId } from '../src/index.js';
+import { certificateId, createCsr } from '../src/index.js';
 
 const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8');
 
@@ -34,4 +35,31 @@ test('refuses a certificate without an Authority Key Identifier, or that is not 
 		message: /Authority Key Identifier/u,
 	});
 	assert.throws(() => certificateId('not a certificate'), { code: 'INVALID_CERTIFICATE', message: /cannot be read/u });
+});
+
+test('names a certificate given as DER', () => {
+	const der = new X509Certificate(fixture('high-serial.pem')).raw;
+
+	assert.equal(certificateId(der), certificateId(fixture('high-serial.pem')));
+});
+
+const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+
+// The common name attribute (2.5.4.3), as DER.
+const commonName = Buffer.from('0603550403', 'hex');
+
+test('puts the first name in the common name only when it fits its 64 characters', () => {
+	const fits = `${'a'.repeat(60)}.com`;
+	const tooLong = `${'a'.repeat(61)}.com`;
+
+	assert.ok(createCsr({ key, names: [fits] }).includes(commonName));
+	assert.ok(!createCsr({ key, names: [tooLong, fits] }).includes(commonName));
+	assert.ok(createCsr({ key, names: [tooLong] }).includes(Buffer.from(tooLong)));
+});
+
+test('refuses a name that is not ASCII, and a key that is not ECDSA P-256', () => {
+	const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+
+	assert.throws(() => createCsr({ key, names: ['café.example'] }), TypeError);
+	assert.throws(() => createCsr({ key: rsa, names: ['a.example'] }), { code: 'INVALID_KEY' });
 });

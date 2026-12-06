@@ -2,7 +2,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import tls from 'node:tls';
-import { createCsr, type Account, type Authorization, type Order } from '../src/index.js';
+import { AcmeError, createCsr, type Account, type Authorization, type Order } from '../src/index.js';
 
 export const directoryUrl = process.env.PEBBLE_DIRECTORY_URL ?? 'https://localhost:14000/dir';
 const managementUrl = process.env.PEBBLE_MANAGEMENT_URL ?? 'https://localhost:15000';
@@ -97,24 +97,29 @@ export async function proveWithDns01(account: Account, authorization: Authorizat
 }
 
 /**
- * Orders a certificate for the names, proves each with DNS-01, finalizes with a new key, and downloads the
- * chain. Returns the key of the certificate, the chain, and the orders it went through.
+ * Opens an order for the names. Pebble indexes a certificate it just issued a moment after it answers, and
+ * answers a `replaces` that names it before with a 500 "could not find an order": the test waits for it.
  */
-export async function issue(
-	account: Account,
-	names: [string, ...string[]],
-	options: { profile?: string; replaces?: string } = {},
-) {
-	const order = await account.newOrder({ identifiers: names.map((value) => ({ type: 'dns', value })), ...options });
+async function newOrder(account: Account, names: string[], options: { profile?: string; replaces?: string }) {
+	const identifiers = names.map((value) => ({ type: 'dns', value }));
 
-	for (const url of order.authorizations) {
-		const authorization = await account.getAuthorization(url);
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await account.newOrder({ identifiers, ...options });
+		} catch (error) {
+			const notIndexed = error instanceof AcmeError && /could not find an order/u.test(error.message);
 
-		if (authorization.status === 'pending') {
-			await proveWithDns01(account, authorization);
+			if (!notIndexed || attempt === 20) {
+				throw error;
+			}
+
+			await sleep(100);
 		}
 	}
+}
 
+/** Finalizes an order whose names are proven, with a new key, and downloads the chain. */
+export async function finish(account: Account, order: Order, names: [string, ...string[]]) {
 	const key = newKey();
 
 	const ready = await until(
@@ -131,5 +136,27 @@ export async function issue(
 
 	const chain = await account.downloadCertificate(valid.certificate ?? '');
 
-	return { key, chain, order, finalized, valid };
+	return { key, chain, finalized, valid };
+}
+
+/**
+ * Orders a certificate for the names, proves each with DNS-01, finalizes with a new key, and downloads the
+ * chain. Returns the key of the certificate, the chain, and the orders it went through.
+ */
+export async function issue(
+	account: Account,
+	names: [string, ...string[]],
+	options: { profile?: string; replaces?: string } = {},
+) {
+	const order = await newOrder(account, names, options);
+
+	for (const url of order.authorizations) {
+		const authorization = await account.getAuthorization(url);
+
+		if (authorization.status === 'pending') {
+			await proveWithDns01(account, authorization);
+		}
+	}
+
+	return { order, ...(await finish(account, order, names)) };
 }

@@ -116,7 +116,7 @@ export class AcmeClient {
 		const url = `${directory.renewalInfo.replace(/\/$/u, '')}/${certificateId}`;
 		const answer = await this.#transport.send(url, { method: 'GET' }, options.signal);
 
-		return decodeAnswer(answer.body, url, (body) => renewalInfo(body, answer.retryAfterMs));
+		return decodeAnswer(answer, url, (body) => renewalInfo(body, answer.retryAfterMs));
 	}
 }
 
@@ -124,8 +124,10 @@ export class AcmeClient {
 function location(answer: Answer, url: string) {
 	const created = answer.headers.get('location');
 
-	if (!created) {
-		throw new AcmeError('INVALID_RESPONSE', `CA responded to ${url} without a Location header`);
+	const metadata = { status: answer.status, retryAfterMs: answer.retryAfterMs };
+
+	if (!created || !URL.canParse(created, url)) {
+		throw new AcmeError('INVALID_RESPONSE', `CA responded to ${url} without a valid Location header`, metadata);
 	}
 
 	return new URL(created, url).href;
@@ -147,35 +149,36 @@ export class Account {
 
 	/** Creates a new certificate order for the given identifiers. */
 	async newOrder(options: NewOrderOptions): Promise<Order> {
-		const { newOrder } = await this.#transport.directory(options.signal);
+		const { newOrder, renewalInfo: ari } = await this.#transport.directory(options.signal);
 		const payload: NewOrderPayload = { identifiers: options.identifiers };
 
 		if (options.profile) {
 			payload.profile = options.profile;
 		}
 
-		if (options.replaces) {
+		// RFC 9773 (section 5): a CA that publishes no renewal information does not expect `replaces`.
+		if (options.replaces && ari) {
 			payload.replaces = options.replaces;
 		}
 
 		const answer = await this.#post(newOrder, JSON.stringify(payload), options.signal);
 		const url = location(answer, newOrder);
 
-		return decodeAnswer(answer.body, url, (body) => order(body, { url, retryAfterMs: answer.retryAfterMs }));
+		return decodeAnswer(answer, url, (body) => order(body, { url, retryAfterMs: answer.retryAfterMs }));
 	}
 
 	/** Fetches the current state of an order. */
 	async getOrder(url: string, options: CallOptions = {}): Promise<Order> {
 		const answer = await this.#post(url, '', options.signal);
 
-		return decodeAnswer(answer.body, url, (body) => order(body, { url, retryAfterMs: answer.retryAfterMs }));
+		return decodeAnswer(answer, url, (body) => order(body, { url, retryAfterMs: answer.retryAfterMs }));
 	}
 
 	/** Fetches the current state of an authorization. */
 	async getAuthorization(url: string, options: CallOptions = {}): Promise<Authorization> {
 		const answer = await this.#post(url, '', options.signal);
 
-		return decodeAnswer(answer.body, url, (body) => authorization(body, { url, retryAfterMs: answer.retryAfterMs }));
+		return decodeAnswer(answer, url, (body) => authorization(body, { url, retryAfterMs: answer.retryAfterMs }));
 	}
 
 	/**
@@ -185,14 +188,14 @@ export class Account {
 	async answerChallenge(url: string, options: CallOptions = {}): Promise<Challenge> {
 		const answer = await this.#post(url, '{}', options.signal);
 
-		return decodeAnswer(answer.body, url, answeredChallenge);
+		return decodeAnswer(answer, url, answeredChallenge);
 	}
 
 	/** Deactivates an authorization so future orders for its identifier must validate it again. */
 	async deactivateAuthorization(url: string, options: CallOptions = {}): Promise<Authorization> {
 		const answer = await this.#post(url, JSON.stringify({ status: 'deactivated' }), options.signal);
 
-		return decodeAnswer(answer.body, url, (body) => authorization(body, { url, retryAfterMs: answer.retryAfterMs }));
+		return decodeAnswer(answer, url, (body) => authorization(body, { url, retryAfterMs: answer.retryAfterMs }));
 	}
 
 	/**
@@ -208,13 +211,20 @@ export class Account {
 		const answer = await this.#post(ready.finalize, payload, options.signal);
 		const url = ready.url;
 
-		return decodeAnswer(answer.body, url, (body) => order(body, { url, retryAfterMs: answer.retryAfterMs }));
+		return decodeAnswer(answer, url, (body) => order(body, { url, retryAfterMs: answer.retryAfterMs }));
 	}
 
 	/** Downloads the PEM certificate chain (leaf certificate followed by issuers) for a `valid` order. */
 	async downloadCertificate(url: string, options: CallOptions = {}): Promise<string> {
 		const request = { url, payload: '', accept: 'application/pem-certificate-chain' };
 		const answer = await this.#transport.post(this.#signer, request, options.signal);
+
+		if (!answer.body.trimStart().startsWith('-----BEGIN CERTIFICATE-----')) {
+			throw new AcmeError('INVALID_RESPONSE', `CA responded to ${url} with something other than a PEM chain`, {
+				status: answer.status,
+				retryAfterMs: answer.retryAfterMs,
+			});
+		}
 
 		return answer.body;
 	}

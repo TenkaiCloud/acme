@@ -53,6 +53,12 @@ const commonName = oid('0603550403');
 export function createCsr({ key, names }: { key: PrivateKey; names: [string, ...string[]] }): Buffer {
 	const privateKey = privateKeyOf(key);
 	const [first] = names;
+
+	// A dNSName is an IA5String: an internationalized name goes in as its A-label (`xn--…`).
+	if (names.some((name) => !/^[\x21-\x7e]+$/u.test(name))) {
+		throw new TypeError('Each name of a certificate signing request must be ASCII, such as an IDNA A-label');
+	}
+
 	const cn = sequence(der(0x31, sequence(commonName, der(0x0c, Buffer.from(first)))));
 	const subject = first.length <= 64 ? cn : sequence();
 	// Each name is a dNSName, the [2] choice of GeneralName, as an IA5String.
@@ -153,7 +159,7 @@ export function certificateId(certificate: string | Uint8Array): string {
 		throw new AcmeError('INVALID_CERTIFICATE', 'Certificate cannot be read', { cause: error });
 	}
 
-	if (!serial || !keyIdentifier) {
+	if (!serial?.contents.length || !keyIdentifier?.contents.length) {
 		throw new AcmeError('INVALID_CERTIFICATE', 'Certificate is missing a serial number or an Authority Key Identifier');
 	}
 

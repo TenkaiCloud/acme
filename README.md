@@ -67,7 +67,7 @@ Keys must be ECDSA P-256 private keys, passed as a `KeyObject` or PEM string.
 ### Account
 
 - `account.url` is the account URL assigned by the CA.
-- `account.newOrder({ identifiers, profile, replaces, signal })` creates a certificate order. `profile` names a certificate profile listed in the CA directory's `meta.profiles`. `replaces` takes a `certificateId()` value for the certificate the order replaces (RFC 9773, section 5).
+- `account.newOrder({ identifiers, profile, replaces, signal })` creates a certificate order. `profile` names a certificate profile listed in the CA directory's `meta.profiles`. `replaces` takes a `certificateId()` value for the certificate the order replaces (RFC 9773, section 5). It is only sent when the CA advertises `renewalInfo`.
 - `account.getOrder(url, { signal })` and `account.getAuthorization(url, { signal })` fetch the current state of an order or authorization.
 - `account.answerChallenge(url, { signal })` notifies the CA that the challenge response is ready for validation.
 - `account.deactivateAuthorization(url, { signal })` deactivates an authorization so the next order for its identifier must validate it again.
@@ -75,16 +75,16 @@ Keys must be ECDSA P-256 private keys, passed as a `KeyObject` or PEM string.
 - `account.downloadCertificate(url, { signal })` resolves to the PEM certificate chain, with the leaf certificate first and its issuers after.
 - `account.keyAuthorization(token)` returns the value to serve at `/.well-known/acme-challenge/<token>` for HTTP-01. `account.dns01TxtValue(token)` returns the `_acme-challenge` TXT record value for DNS-01.
 
-Orders, authorizations, and challenges match the RFC 8555 objects, decoded and validated. A response missing a required field rejects with `INVALID_RESPONSE`. Every `Order` and `Authorization` also includes its `url` and the `retryAfterMs` delay from the response that produced it. `authorization.challenges` includes only `http-01` and `dns-01` challenges; other types are omitted.
+Orders, authorizations, and challenges match the RFC 8555 objects, decoded and validated. A response missing a required field rejects with `INVALID_RESPONSE`. Optional fields sent as `null` are read as absent. Every `Order` and `Authorization` also includes its `url` and the `retryAfterMs` delay from the response that produced it. `authorization.challenges` includes only `http-01` and `dns-01` challenges; other types are omitted.
 
 ### Certificates
 
-- `createCsr({ key, names })` returns a DER-encoded certificate signing request (`Buffer`) for a non-empty list of DNS names, signed with the certificate's ECDSA P-256 private key. All names go in the Subject Alternative Name extension. The first name is also set as the Common Name when it fits in 64 characters. Throws `INVALID_KEY` if `key` is invalid.
+- `createCsr({ key, names })` returns a DER-encoded certificate signing request (`Buffer`) for a non-empty list of ASCII DNS names (use the IDNA A-label of an internationalized name), signed with the certificate's ECDSA P-256 private key. All names go in the Subject Alternative Name extension. The first name is also set as the Common Name when it fits in 64 characters. Throws `INVALID_KEY` if `key` is invalid.
 - `certificateId(certificate)` returns the ARI identifier for a certificate (RFC 9773, section 4.1). Accepts a PEM string, a DER `Uint8Array`, or a PEM chain (uses the first certificate). Throws `INVALID_CERTIFICATE` if the certificate cannot be read or lacks a serial number or Authority Key Identifier.
 
 ### Retries
 
-The client sends each request once. The only exception is a signed request refused with `badNonce`, which the client retries once using the nonce from that refusal (RFC 8555, section 6.5). Rate limits (`429`), server errors (`5xx`), and timeouts reject immediately. Any `Retry-After` delay is available on `error.retryAfterMs` so your code can schedule retries.
+The client sends each request once and never follows a redirect: a 3xx rejects with `INVALID_RESPONSE`. The only exception is a signed request refused with `badNonce`, which the client retries once using the nonce from that refusal (RFC 8555, section 6.5). Rate limits (`429`), server errors (`5xx`), and timeouts reject immediately. Any `Retry-After` delay is available on `error.retryAfterMs` so your code can schedule retries.
 
 ### Cancellation
 

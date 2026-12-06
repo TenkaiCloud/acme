@@ -1,5 +1,6 @@
 // oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- the I/O boundary of the package: it decodes the JSON the CA answers into its types.
 import { AcmeError, type Problem } from './errors.js';
+import type { Answer } from './transport.js';
 
 export interface Identifier {
 	type: string;
@@ -97,7 +98,8 @@ function text(value: unknown, path: string): string {
 }
 
 function optional<T>(value: unknown, path: string, decode: (value: unknown, path: string) => T): T | undefined {
-	return value === undefined ? undefined : decode(value, path);
+	// Some CAs send `null` for a member they leave empty.
+	return value === undefined || value === null ? undefined : decode(value, path);
 }
 
 function list<T>(value: unknown, path: string, decode: (value: unknown, path: string) => T): T[] {
@@ -131,7 +133,8 @@ function problem(value: unknown, path: string): Problem {
 	const status = body.status;
 
 	return {
-		type: text(body.type, `${path}.type`),
+		// A problem without a type is `about:blank` (RFC 7807, section 4.2).
+		type: optional(body.type, `${path}.type`, text) ?? 'about:blank',
 		detail: optional(body.detail, `${path}.detail`, text),
 		status: typeof status === 'number' ? status : undefined,
 		identifier: optional(body.identifier, `${path}.identifier`, identifier),
@@ -141,7 +144,7 @@ function problem(value: unknown, path: string): Problem {
 
 function challenge(value: unknown, path: string): Challenge | null {
 	const body = fields(value, path);
-	const type = challengeTypes.find((candidate) => candidate === body.type);
+	const type = challengeTypes.find((candidate) => candidate === text(body.type, `${path}.type`));
 
 	if (!type) {
 		return null;
@@ -158,13 +161,15 @@ function challenge(value: unknown, path: string): Challenge | null {
 }
 
 /** Parses a JSON response body and decodes it with `decode`. Throws `INVALID_RESPONSE` on malformed input. */
-export function decodeAnswer<T>(body: string, url: string, decode: (body: Fields) => T): T {
+export function decodeAnswer<T>(answer: Answer, url: string, decode: (body: Fields) => T): T {
 	try {
-		return decode(fields(JSON.parse(body), 'body'));
+		return decode(fields(JSON.parse(answer.body), 'body'));
 	} catch (error) {
 		if (error instanceof Malformed || error instanceof SyntaxError) {
 			throw new AcmeError('INVALID_RESPONSE', `CA returned an invalid response body for ${url}: ${error.message}`, {
 				cause: error,
+				status: answer.status,
+				retryAfterMs: answer.retryAfterMs,
 			});
 		}
 
@@ -228,16 +233,36 @@ export function answeredChallenge(body: Fields): Challenge {
 	return decoded;
 }
 
+const rfc3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/iu;
+
+/** An RFC 3339 date-time. `new Date()` alone reads `2031` as a date, and `2030-02-30` as March 2. */
+function timestamp(value: unknown, path: string): Date {
+	const parts = rfc3339.exec(text(value, path))?.slice(1).map(Number);
+	const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts ?? [];
+	// Date.UTC carries an overflowing field over, so a field out of range comes back changed.
+	const carried = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+
+	const inRange =
+		[carried.getUTCMonth(), carried.getUTCDate(), carried.getUTCHours(), carried.getUTCMinutes()].join() ===
+		[month - 1, day, hour, minute].join();
+
+	if (!parts || !inRange) {
+		throw new Malformed(`${path} is not an RFC 3339 date-time`);
+	}
+
+	return new Date(text(value, path));
+}
+
 /**
  * Decodes renewal information with a valid window: both bounds must be valid dates with `end` after `start`
  * (RFC 9773, section 4.2).
  */
 export function renewalInfo(body: Fields, retryAfterMs: number | null): RenewalInfo {
 	const window = fields(body.suggestedWindow, 'suggestedWindow');
-	const start = new Date(text(window.start, 'suggestedWindow.start'));
-	const end = new Date(text(window.end, 'suggestedWindow.end'));
+	const start = timestamp(window.start, 'suggestedWindow.start');
+	const end = timestamp(window.end, 'suggestedWindow.end');
 
-	if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
+	if (end.getTime() <= start.getTime()) {
 		throw new Malformed('suggestedWindow must have valid dates with end after start');
 	}
 

@@ -19,11 +19,19 @@ type Handler = (request: Received, response: ServerResponse) => void | Promise<v
  */
 export async function fakeCa(t: TestContext, handle: Handler) {
 	const received: Received[] = [];
+	// The payload of each signed request, as JSON text.
+	const payloads: string[] = [];
 	let nonces = 0;
 
 	const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
 		const body = await new Response(request).text().catch(() => '');
-		const nonce = body ? nonceOf(body) : null;
+		const signed = body ? jwsOf(body) : null;
+		const nonce = signed?.nonce ?? null;
+
+		if (signed) {
+			payloads.push(signed.payload);
+		}
+
 		const entry = { method: request.method ?? '', path: request.url ?? '', nonce };
 		received.push(entry);
 
@@ -66,17 +74,17 @@ export async function fakeCa(t: TestContext, handle: Handler) {
 	// SAFETY: a server that listens on a TCP port has an address with that port.
 	const { port } = server.address() as AddressInfo;
 
-	return { directoryUrl: `http://127.0.0.1:${port}/dir`, url: `http://127.0.0.1:${port}`, received };
+	return { directoryUrl: `http://127.0.0.1:${port}/dir`, url: `http://127.0.0.1:${port}`, received, payloads };
 }
 
-/** The nonce in the protected header of a flattened JWS. */
-function nonceOf(jws: string) {
+/** The nonce in the protected header of a flattened JWS, and its payload. */
+function jwsOf(jws: string) {
 	// SAFETY: the client signs every request with a body as a flattened JWS.
-	const { protected: header } = JSON.parse(jws) as { protected: string };
+	const { protected: header, payload } = JSON.parse(jws) as { protected: string; payload: string };
 	// SAFETY: the protected header of every signed request holds a nonce (RFC 8555, section 6.5).
 	const { nonce } = JSON.parse(Buffer.from(header, 'base64url').toString()) as { nonce: string };
 
-	return nonce;
+	return { nonce, payload: Buffer.from(payload, 'base64url').toString() };
 }
 
 /** Answers a problem document. */

@@ -8,6 +8,7 @@ import { rejection } from './rejection.js';
 
 const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
 
+const identifiers = [{ type: 'dns', value: 'a.test' }];
 const signedRequests = (received: { method: string }[]) => received.filter(({ method }) => method === 'POST');
 
 for (const answer of [
@@ -49,7 +50,7 @@ test('reports a 500 without a problem document as UNAVAILABLE', async (t) => {
 
 test('reads a Retry-After given as an HTTP date, and ignores one it cannot read', async (t) => {
 	const inTwoHours = new Date(Date.now() + 2 * 60 * 60 * 1000).toUTCString();
-	const retryAfters = [inTwoHours, 'later'];
+	const retryAfters = [inTwoHours, 'later', '-1', '1.5'];
 
 	const ca = await fakeCa(t, (request, response) => {
 		if (request.path === '/account') {
@@ -60,11 +61,15 @@ test('reads a Retry-After given as an HTTP date, and ignores one it cannot read'
 	const client = new AcmeClient(ca);
 
 	const dated = await rejection(client.createAccount({ key }));
-	const unreadable = await rejection(client.createAccount({ key }));
+	const unreadable = await Promise.all([1, 2, 3].map(() => rejection(client.createAccount({ key }))));
 
 	// The HTTP date counts whole seconds.
 	assert.ok(Math.abs((dated.retryAfterMs ?? 0) - 2 * 60 * 60 * 1000) < 2000, String(dated.retryAfterMs));
-	assert.equal(unreadable.retryAfterMs, null);
+	// `Date.parse()` alone reads `-1` and `1.5` as dates in the past, which would mean "retry now".
+	assert.deepEqual(
+		unreadable.map((error) => error.retryAfterMs),
+		[null, null, null],
+	);
 });
 
 test('sends a request refused with badNonce once more, with the nonce of the refusal', async (t) => {
@@ -252,8 +257,10 @@ test('reports an answer it cannot use as INVALID_RESPONSE', async (t) => {
 	const notADirectory = await rejection(new AcmeClient(broken).createAccount({ key }));
 
 	assert.equal(noLocation.code, 'INVALID_RESPONSE');
-	assert.match(noLocation.message, /without a Location/u);
+	assert.match(noLocation.message, /without a valid Location/u);
+	assert.equal(noLocation.status, 201);
 	assert.equal(noFinalize.code, 'INVALID_RESPONSE');
+	assert.equal(noFinalize.status, 201);
 	assert.match(noFinalize.message, /finalize is not a string/u);
 	assert.equal(notADirectory.code, 'INVALID_RESPONSE');
 });
@@ -262,15 +269,121 @@ test('answers no renewal information for a CA that publishes none', async (t) =>
 	const ca = await fakeCa(t, (request, response) => {
 		if (request.path === '/dir') {
 			response.writeHead(200, { 'Content-Type': 'application/json' });
-			response.end(JSON.stringify({ newNonce: '/nonce', newAccount: '/account', newOrder: '/order' }));
+			response.end(
+				JSON.stringify({ newNonce: `${ca.url}/nonce`, newAccount: `${ca.url}/account`, newOrder: `${ca.url}/order` }),
+			);
 		}
 	});
 
-	const information = await new AcmeClient(ca).renewalInfo('a.b');
+	const client = new AcmeClient(ca);
+	const information = await client.renewalInfo('a.b');
+	const aborted = await rejection(client.renewalInfo('a.b', { signal: AbortSignal.abort() }));
+	await client
+		.account({ key, url: `${ca.url}/account/1` })
+		.newOrder({ identifiers, replaces: 'a.b' })
+		.catch(() => null);
 
 	assert.equal(information, null);
+	assert.equal(aborted.code, 'ABORTED');
+	// RFC 9773 (section 5): no `replaces` for a CA that publishes no renewal information.
+	assert.deepEqual(ca.payloads, [JSON.stringify({ identifiers })]);
 	assert.deepEqual(
 		ca.received.map(({ path }) => path),
-		['/dir'],
+		['/dir', '/nonce', '/order'],
 	);
+});
+
+test('refuses a redirect instead of sending its JWS to another URL', async (t) => {
+	const ca = await fakeCa(t, (request, response) => {
+		if (request.path === '/account') {
+			response.writeHead(307, { Location: '/elsewhere' });
+			response.end();
+		}
+	});
+
+	const error = await rejection(new AcmeClient(ca).createAccount({ key }));
+
+	assert.deepEqual([error.code, error.status], ['INVALID_RESPONSE', 307]);
+	assert.ok(!ca.received.some(({ path }) => path === '/elsewhere'));
+});
+
+test('reads members a CA sends as null as absent', async (t) => {
+	const ca = await fakeCa(t, (request, response) => {
+		response.writeHead(200, { 'Content-Type': 'application/json' });
+
+		if (request.path === '/dir') {
+			response.end(
+				JSON.stringify({ newNonce: `${ca.url}/nonce`, newAccount: '/a', newOrder: '/o', renewalInfo: null }),
+			);
+		} else if (request.path === '/authz/1') {
+			const challenge = {
+				type: 'dns-01',
+				url: '/chall/1',
+				status: 'pending',
+				token: 't1',
+				error: null,
+				validated: null,
+			};
+
+			response.end(
+				JSON.stringify({ identifier: identifiers[0], status: 'pending', expires: null, challenges: [challenge] }),
+			);
+		} else if (request.path === '/order/1') {
+			const error = { detail: 'no type, so about:blank', subproblems: null };
+			response.end(
+				JSON.stringify({
+					status: 'invalid',
+					identifiers,
+					authorizations: [],
+					finalize: '/f',
+					certificate: null,
+					error,
+				}),
+			);
+		} else {
+			response.end();
+		}
+	});
+
+	const client = new AcmeClient(ca);
+	const account = client.account({ key, url: `${ca.url}/account/1` });
+
+	const authorization = await account.getAuthorization(`${ca.url}/authz/1`);
+	const order = await account.getOrder(`${ca.url}/order/1`);
+
+	const information = await client.renewalInfo('a.b');
+
+	assert.equal(information, null);
+	assert.equal(authorization.expires, undefined);
+	assert.equal(authorization.challenges[0]?.error, undefined);
+	assert.equal(order.certificate, undefined);
+	assert.deepEqual(order.error?.type, 'about:blank');
+});
+
+test('refuses a certificate download that is not a PEM chain', async (t) => {
+	const ca = await fakeCa(t, (request, response) => {
+		if (request.path === '/cert/1') {
+			response.writeHead(200, { 'Content-Type': 'text/html' });
+			response.end('<html>Welcome</html>');
+		}
+	});
+
+	const error = await rejection(
+		new AcmeClient(ca).account({ key, url: `${ca.url}/account/1` }).downloadCertificate(`${ca.url}/cert/1`),
+	);
+
+	assert.deepEqual([error.code, error.status], ['INVALID_RESPONSE', 200]);
+});
+
+test('refuses a Location it cannot read', async (t) => {
+	const ca = await fakeCa(t, (request, response) => {
+		if (request.path === '/account') {
+			response.writeHead(201, { 'Content-Type': 'application/json', 'Location': 'http://[::1' });
+			response.end('{}');
+		}
+	});
+
+	const error = await rejection(new AcmeClient(ca).createAccount({ key }));
+
+	assert.equal(error.code, 'INVALID_RESPONSE');
 });

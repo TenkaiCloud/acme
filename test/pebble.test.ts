@@ -6,6 +6,7 @@ import { AcmeClient, certificateId } from '../src/index.js';
 import {
 	aHostname,
 	directoryUrl,
+	finish,
 	issue,
 	newKey,
 	proveWithDns01,
@@ -29,7 +30,7 @@ test('creates an account, and finds the same one again for its key', async () =>
 	const found = await new AcmeClient({ directoryUrl }).createAccount({ key, termsOfServiceAgreed: true });
 	const other = await anAccount();
 
-	assert.match(created.url, /^https:\/\/localhost:14000\/my-account\//u);
+	assert.ok(created.url.startsWith(new URL('/my-account/', directoryUrl).href), created.url);
 	assert.equal(found.url, created.url);
 	assert.notEqual(other.url, created.url);
 });
@@ -73,7 +74,7 @@ test('issues a certificate through HTTP-01, with the profile the order names', a
 		(read) => read.status !== 'pending',
 	);
 
-	const { chain } = await issue(account, [hostname], { profile: 'shortlived' });
+	const { chain } = await finish(account, order, [hostname]);
 	const certificate = new X509Certificate(chain);
 
 	assert.equal(order.profile, 'shortlived');
@@ -165,13 +166,17 @@ test('rejects a renewal window the CA answers unusable as INVALID_RESPONSE', asy
 		JSON.stringify({ suggestedWindow: { start: '2030-01-02T00:00:00Z', end: '2030-01-01T00:00:00Z' } }),
 		JSON.stringify({ suggestedWindow: { start: 'soon', end: '2030-01-01T00:00:00Z' } }),
 		JSON.stringify({}),
+		JSON.stringify({ suggestedWindow: { start: '2030-01-01T00:00:00Z', end: '2030-01-01T00:00:00Z' } }),
+		JSON.stringify({ suggestedWindow: { start: '2030-02-30T00:00:00Z', end: '2030-03-05T00:00:00Z' } }),
+		JSON.stringify({ suggestedWindow: { start: '2030', end: '2031' } }),
 	];
 
 	for (const answer of answers) {
 		await setRenewalInfo(chain, answer);
 		const error = await rejection(client.renewalInfo(id));
 		assert.equal(error.code, 'INVALID_RESPONSE', answer);
-		assert.equal(error.retryAfterMs, null, answer);
+		// The error keeps the Retry-After; RFC 9773 (section 4.3.3) tells the caller to wait its own default instead.
+		assert.deepEqual([error.status, error.retryAfterMs], [200, 6 * 60 * 60 * 1000], answer);
 	}
 
 	await setRenewalInfo(
