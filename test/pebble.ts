@@ -14,11 +14,9 @@ tls.setDefaultCACertificates([
 	readFileSync(new URL('pebble/pebble.minica.pem', import.meta.url), 'utf8'),
 ]);
 
-/** A new ECDSA P-256 private key, as PEM. */
-export function newKey() {
-	return generateKeyPairSync('ec', { namedCurve: 'P-256' })
-		.privateKey.export({ type: 'pkcs8', format: 'pem' })
-		.toString();
+/** A new ECDSA private key, as PEM. */
+export function newKey(namedCurve: 'P-256' | 'P-384' = 'P-256') {
+	return generateKeyPairSync('ec', { namedCurve }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 }
 
 /** A hostname no other test ordered, so Pebble holds no authorization for it. */
@@ -118,9 +116,14 @@ async function newOrder(account: Account, names: string[], options: { profile?: 
 	}
 }
 
-/** Finalizes an order whose names are proven, with a new key, and downloads the chain. */
-export async function finish(account: Account, order: Order, names: [string, ...string[]]) {
-	const key = newKey();
+/** Finalizes an order whose names are proven, with a new key (or the given one), and downloads the chain. */
+export async function finish(
+	account: Account,
+	order: Order,
+	names: [string, ...string[]],
+	options: { key?: string } = {},
+) {
+	const key = options.key ?? newKey();
 
 	const ready = await until(
 		() => account.getOrder(order.url),
@@ -140,13 +143,13 @@ export async function finish(account: Account, order: Order, names: [string, ...
 }
 
 /**
- * Orders a certificate for the names, proves each with DNS-01, finalizes with a new key, and downloads the
- * chain. Returns the key of the certificate, the chain, and the orders it went through.
+ * Orders a certificate for the names, proves each with DNS-01, finalizes with a new key (or the given one),
+ * and downloads the chain. Returns the key of the certificate, the chain, and the orders it went through.
  */
 export async function issue(
 	account: Account,
 	names: [string, ...string[]],
-	options: { profile?: string; replaces?: string } = {},
+	options: { profile?: string; replaces?: string; key?: string } = {},
 ) {
 	const order = await newOrder(account, names, options);
 
@@ -158,5 +161,5 @@ export async function issue(
 		}
 	}
 
-	return { order, ...(await finish(account, order, names)) };
+	return { order, ...(await finish(account, order, names, { key: options.key })) };
 }

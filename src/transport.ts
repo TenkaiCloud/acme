@@ -2,6 +2,7 @@ import { createHash, createPublicKey, sign, type KeyObject } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { decodeAnswer, decodeProblem, directory, type Directory } from './decode.js';
 import { AcmeError } from './errors.js';
+import type { Curve, SigningKey } from './crypto.js';
 
 /** A 2xx answer of the CA. */
 export interface Answer {
@@ -42,12 +43,14 @@ const userAgent = `tenkaicloud-acme/${version} node/${process.versions.node}`;
  */
 export class Signer {
 	readonly #key: KeyObject;
+	readonly #curve: Curve;
 	readonly #jwk: Jwk;
 	/** The URL of the account. Null until the CA gave one. */
 	readonly kid: string | null;
 
-	constructor(key: KeyObject, kid: string | null) {
+	constructor({ key, curve }: SigningKey, kid: string | null) {
 		this.#key = key;
+		this.#curve = curve;
 		this.kid = kid;
 		// SAFETY: the public half of an EC key exports as a JWK with these members.
 		const { crv, kty, x, y } = createPublicKey(key).export({ format: 'jwk' }) as Jwk;
@@ -64,10 +67,10 @@ export class Signer {
 	/** The request as a flattened JWS (RFC 8555, section 6.2). */
 	jws(url: string, nonce: string, payload: string) {
 		const name = this.kid === null ? { jwk: this.#jwk } : { kid: this.kid };
-		const protectedHeader = encode(JSON.stringify({ alg: 'ES256', nonce, url, ...name }));
+		const protectedHeader = encode(JSON.stringify({ alg: this.#curve.alg, nonce, url, ...name }));
 		const encodedPayload = encode(payload);
 
-		const signature = sign('sha256', Buffer.from(`${protectedHeader}.${encodedPayload}`), {
+		const signature = sign(this.#curve.hash, Buffer.from(`${protectedHeader}.${encodedPayload}`), {
 			key: this.#key,
 			dsaEncoding: 'ieee-p1363',
 		});

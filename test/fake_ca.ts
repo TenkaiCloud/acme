@@ -13,6 +13,20 @@ export interface Received {
 /** Answers one request. Returns nothing to leave it to the defaults: the directory, then nonces. */
 type Handler = (request: Received, response: ServerResponse) => void | Promise<void>;
 
+/** A decoded flattened JWS received by the fake CA. */
+export interface ReceivedJws {
+	protected: string;
+	payload: string;
+	signature: string;
+	header: {
+		alg: string;
+		nonce: string;
+		url: string;
+		kid?: string;
+		jwk?: { crv: string; kty: string; x: string; y: string };
+	};
+}
+
 /**
  * Starts a CA on a free local port. The directory and the nonce endpoint answer by themselves, unless the
  * handler answers them. Each answer but a GET carries a new nonce, `nonce-1`, `nonce-2`, and so on.
@@ -21,15 +35,17 @@ export async function fakeCa(t: TestContext, handle: Handler) {
 	const received: Received[] = [];
 	// The payload of each signed request, as JSON text.
 	const payloads: string[] = [];
+	const signedRequests: ReceivedJws[] = [];
 	let nonces = 0;
 
 	const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
 		const body = await new Response(request).text().catch(() => '');
 		const signed = body ? jwsOf(body) : null;
-		const nonce = signed?.nonce ?? null;
+		const nonce = signed?.header.nonce ?? null;
 
 		if (signed) {
-			payloads.push(signed.payload);
+			payloads.push(Buffer.from(signed.payload, 'base64url').toString());
+			signedRequests.push(signed);
 		}
 
 		const entry = { method: request.method ?? '', path: request.url ?? '', nonce };
@@ -74,17 +90,23 @@ export async function fakeCa(t: TestContext, handle: Handler) {
 	// SAFETY: a server that listens on a TCP port has an address with that port.
 	const { port } = server.address() as AddressInfo;
 
-	return { directoryUrl: `http://127.0.0.1:${port}/dir`, url: `http://127.0.0.1:${port}`, received, payloads };
+	return {
+		directoryUrl: `http://127.0.0.1:${port}/dir`,
+		url: `http://127.0.0.1:${port}`,
+		received,
+		payloads,
+		signed: signedRequests,
+	};
 }
 
-/** The nonce in the protected header of a flattened JWS, and its payload. */
-function jwsOf(jws: string) {
+/** The protected header, encoded fields, and signature of a flattened JWS. */
+function jwsOf(jws: string): ReceivedJws {
 	// SAFETY: the client signs every request with a body as a flattened JWS.
-	const { protected: header, payload } = JSON.parse(jws) as { protected: string; payload: string };
-	// SAFETY: the protected header of every signed request holds a nonce (RFC 8555, section 6.5).
-	const { nonce } = JSON.parse(Buffer.from(header, 'base64url').toString()) as { nonce: string };
+	const parsed = JSON.parse(jws) as { protected: string; payload: string; signature: string };
+	// SAFETY: the protected header of every signed request holds alg, nonce, and url (RFC 8555, section 6.2).
+	const header = JSON.parse(Buffer.from(parsed.protected, 'base64url').toString()) as ReceivedJws['header'];
 
-	return { nonce, payload: Buffer.from(payload, 'base64url').toString() };
+	return { ...parsed, header };
 }
 
 /** Answers a problem document. */

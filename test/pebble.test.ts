@@ -229,10 +229,10 @@ test('reports what the CA refuses with its status and problem', async () => {
 
 test('an account of another key type is refused before any request', async () => {
 	const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
-	const p384 = generateKeyPairSync('ec', { namedCurve: 'P-384' }).privateKey;
+	const p521 = generateKeyPairSync('ec', { namedCurve: 'P-521' }).privateKey;
 	const unreachable = new AcmeClient({ directoryUrl: 'https://localhost:1/dir' });
 
-	for (const key of [rsa, p384, 'not a key']) {
+	for (const key of [rsa, p521, 'not a key']) {
 		const error = await rejection(unreachable.createAccount({ key }));
 		assert.equal(error.code, 'INVALID_KEY');
 	}
@@ -240,6 +240,28 @@ test('an account of another key type is refused before any request', async () =>
 	assert.throws(() => client.account({ key: rsa, url: 'https://localhost:14000/my-account/1' }), {
 		code: 'INVALID_KEY',
 	});
+});
+
+test('creates a P-384 account, restores it by URL, and issues a P-384 certificate', async () => {
+	const accountKey = newKey('P-384');
+	const created = await client.createAccount({ key: accountKey, termsOfServiceAgreed: true });
+	const restored = new AcmeClient({ directoryUrl }).account({ key: accountKey, url: created.url });
+	const hostname = aHostname();
+
+	const { key, chain } = await issue(restored, [hostname], { key: newKey('P-384') });
+	const certificate = new X509Certificate(chain);
+
+	assert.equal(certificate.publicKey.asymmetricKeyDetails?.namedCurve, 'secp384r1');
+	assert.ok(certificate.checkPrivateKey(createPrivateKey(key)));
+});
+
+test('issues a P-384 certificate from an existing P-256 account', async () => {
+	const account = await anAccount();
+	const { key, chain } = await issue(account, [aHostname()], { key: newKey('P-384') });
+	const certificate = new X509Certificate(chain);
+
+	assert.equal(certificate.publicKey.asymmetricKeyDetails?.namedCurve, 'secp384r1');
+	assert.ok(certificate.checkPrivateKey(createPrivateKey(key)));
 });
 
 test('an account given by its key and URL signs for the account the CA created', async () => {

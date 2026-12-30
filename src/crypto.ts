@@ -1,11 +1,39 @@
 import { createPrivateKey, createPublicKey, KeyObject, sign, X509Certificate } from 'node:crypto';
 import { AcmeError } from './errors.js';
 
-/** An ECDSA P-256 private key, as a `KeyObject` or PEM string. */
+/** An ECDSA P-256 or P-384 private key, as a `KeyObject` or PEM string. */
 export type PrivateKey = KeyObject | string;
 
-/** Parses and validates `key` as an ECDSA P-256 private `KeyObject`. Throws `INVALID_KEY` otherwise. */
-export function privateKeyOf(key: PrivateKey): KeyObject {
+/** Signing parameters for a supported ECDSA curve. */
+export interface Curve {
+	/** JWS `alg` header value (RFC 7518, section 3.1). */
+	alg: 'ES256' | 'ES384';
+	/** Hash algorithm paired with this curve for JWS and CSR signatures. */
+	hash: 'sha256' | 'sha384';
+	/** DER-encoded signature algorithm OID for a CSR (RFC 5758, section 3.2). */
+	signatureAlgorithm: Buffer;
+}
+
+/** A validated ECDSA P-256 or P-384 private key paired with its curve's signing parameters. */
+export interface SigningKey {
+	key: KeyObject;
+	curve: Curve;
+}
+
+const oid = (hex: string) => Buffer.from(hex, 'hex');
+const ecdsaWithSha256 = oid('06082a8648ce3d040302');
+const ecdsaWithSha384 = oid('06082a8648ce3d040303');
+const extensionRequest = oid('06092a864886f70d01090e');
+const subjectAltName = oid('0603551d11');
+const commonName = oid('0603550403');
+
+const curves = new Map<string, Curve>([
+	['prime256v1', { alg: 'ES256', hash: 'sha256', signatureAlgorithm: ecdsaWithSha256 }],
+	['secp384r1', { alg: 'ES384', hash: 'sha384', signatureAlgorithm: ecdsaWithSha384 }],
+]);
+
+/** Parses and validates `key` as an ECDSA P-256 or P-384 private key. Throws `INVALID_KEY` otherwise. */
+export function privateKeyOf(key: PrivateKey): SigningKey {
 	let object: KeyObject;
 
 	try {
@@ -14,13 +42,16 @@ export function privateKeyOf(key: PrivateKey): KeyObject {
 		throw new AcmeError('INVALID_KEY', 'Private key could not be read', { cause: error });
 	}
 
-	const p256 = object.asymmetricKeyType === 'ec' && object.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+	const curve =
+		object.type === 'private' && object.asymmetricKeyType === 'ec'
+			? curves.get(object.asymmetricKeyDetails?.namedCurve ?? '')
+			: undefined;
 
-	if (object.type !== 'private' || !p256) {
-		throw new AcmeError('INVALID_KEY', 'Key must be an ECDSA P-256 private key');
+	if (!curve) {
+		throw new AcmeError('INVALID_KEY', 'Key must be an ECDSA P-256 or P-384 private key');
 	}
 
-	return object;
+	return { key: object, curve };
 }
 
 /** The DER of an element: its tag, its length, then its contents. */
@@ -39,19 +70,15 @@ function der(tag: number, ...contents: Uint8Array[]) {
 }
 
 const sequence = (...contents: Uint8Array[]) => der(0x30, ...contents);
-const oid = (hex: string) => Buffer.from(hex, 'hex');
-const ecdsaWithSha256 = oid('06082a8648ce3d040302');
-const extensionRequest = oid('06092a864886f70d01090e');
-const subjectAltName = oid('0603551d11');
-const commonName = oid('0603550403');
 
 /**
  * Builds a DER-encoded certificate signing request (RFC 2986) for the given DNS names, signed with the
- * certificate's ECDSA P-256 private key. All names go in the Subject Alternative Name extension. The first
- * name is also set as the Common Name when it fits in 64 characters. Throws `INVALID_KEY` if `key` is invalid.
+ * certificate's ECDSA P-256 or P-384 private key. All names go in the Subject Alternative Name extension. The
+ * first name is also set as the Common Name when it fits in 64 characters. Throws `INVALID_KEY` if `key` is
+ * invalid.
  */
 export function createCsr({ key, names }: { key: PrivateKey; names: [string, ...string[]] }): Buffer {
-	const privateKey = privateKeyOf(key);
+	const { key: privateKey, curve } = privateKeyOf(key);
 	const [first] = names;
 
 	// A dNSName is an IA5String: an internationalized name goes in as its A-label (`xn--…`).
@@ -68,9 +95,9 @@ export function createCsr({ key, names }: { key: PrivateKey; names: [string, ...
 	const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
 	const info = sequence(Buffer.from([0x02, 0x01, 0x00]), subject, publicKey, attributes);
 	// Node signs ECDSA as a DER `Ecdsa-Sig-Value`, which the signature of a CSR holds.
-	const signature = sign('sha256', info, privateKey);
+	const signature = sign(curve.hash, info, privateKey);
 
-	return sequence(info, sequence(ecdsaWithSha256), der(0x03, Buffer.from([0x00]), signature));
+	return sequence(info, sequence(curve.signatureAlgorithm), der(0x03, Buffer.from([0x00]), signature));
 }
 
 /** An element read from DER: its tag and its contents. */

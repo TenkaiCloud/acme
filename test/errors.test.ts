@@ -1,6 +1,6 @@
 // How the client fails, against a CA scripted by each test.
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, verify } from 'node:crypto';
 import { test } from 'node:test';
 import { AcmeClient } from '../src/index.js';
 import { fakeCa, problem } from './fake_ca.js';
@@ -422,3 +422,43 @@ test('refuses a Location it cannot read', async (t) => {
 
 	assert.equal(error.code, 'INVALID_RESPONSE');
 });
+
+for (const { namedCurve, alg, hash, signatureBytes } of [
+	{ namedCurve: 'P-256', alg: 'ES256', hash: 'sha256', signatureBytes: 64 },
+	{ namedCurve: 'P-384', alg: 'ES384', hash: 'sha384', signatureBytes: 96 },
+]) {
+	test(`signs JWS requests with ${alg} and ${hash} for ${namedCurve} keys`, async (t) => {
+		const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve });
+
+		const ca = await fakeCa(t, (request, response) => {
+			if (request.path === '/account') {
+				response.writeHead(201, { 'Content-Type': 'application/json', 'Location': '/account/1' });
+				response.end('{}');
+			} else if (request.path === '/order/1') {
+				response.writeHead(200, { 'Content-Type': 'application/json' });
+				response.end(JSON.stringify({ status: 'pending', identifiers, authorizations: [], finalize: '/f' }));
+			}
+		});
+
+		const account = await new AcmeClient(ca).createAccount({ key: privateKey });
+		await account.getOrder(`${ca.url}/order/1`);
+
+		assert.equal(ca.signed.length, 2);
+		assert.equal(ca.signed[0]?.header.jwk?.crv, namedCurve);
+		assert.equal(ca.signed[1]?.header.kid, account.url);
+
+		for (const jws of ca.signed) {
+			assert.equal(jws.header.alg, alg);
+			const signature = Buffer.from(jws.signature, 'base64url');
+			assert.equal(signature.length, signatureBytes);
+			assert.ok(
+				verify(
+					hash,
+					Buffer.from(`${jws.protected}.${jws.payload}`),
+					{ key: publicKey, dsaEncoding: 'ieee-p1363' },
+					signature,
+				),
+			);
+		}
+	});
+}

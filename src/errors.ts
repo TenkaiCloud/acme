@@ -16,7 +16,7 @@ export interface Problem {
  * - `INVALID_RESPONSE`: the CA returned a response the client cannot use, such as an unexpected status or a
  *   body missing a required field.
  * - `ABORTED`: the call's `signal` aborted (`name` is `'AbortError'`, `cause` is `signal.reason`).
- * - `INVALID_KEY`: the key is not a readable ECDSA P-256 private key.
+ * - `INVALID_KEY`: the key is not a readable ECDSA P-256 or P-384 private key.
  * - `INVALID_CERTIFICATE`: the certificate cannot be read, or has no serial number or Authority Key Identifier.
  */
 export type AcmeErrorCode =

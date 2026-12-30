@@ -17,7 +17,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AcmeClient, createCsr } from '@tenkaicloud/acme';
 
-const newKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+const newKey = () => generateKeyPairSync('ec', { namedCurve: 'P-384' }).privateKey;
 
 const client = new AcmeClient({ directoryUrl: 'https://acme-v02.api.letsencrypt.org/directory' });
 const account = await client.createAccount({
@@ -63,7 +63,7 @@ The client does not poll and has no automatic mode. Your code decides when to re
 - `client.account({ key, url })` returns an `Account` for an existing account URL and key without making a request. Throws `INVALID_KEY` synchronously if `key` is invalid.
 - `client.renewalInfo(certificateId, { signal })` fetches the suggested renewal window for a certificate: `{ suggestedWindow: { start, end }, explanationUrl, retryAfterMs }`, where `start` and `end` are `Date` instances. Resolves to `null` if the CA does not advertise renewal information. This request is unsigned. If the window cannot be parsed or does not end after it starts, the call rejects with `INVALID_RESPONSE`. Per RFC 9773 section 4.3.3, retry after your default polling interval.
 
-Keys must be ECDSA P-256 private keys, passed as a `KeyObject` or PEM string.
+Keys must be ECDSA P-256 or P-384 private keys, passed as a `KeyObject` or PEM string.
 
 ### Account
 
@@ -80,7 +80,7 @@ Orders, authorizations, and challenges match the RFC 8555 objects, decoded and v
 
 ### Certificates
 
-- `createCsr({ key, names })` returns a DER-encoded certificate signing request (`Buffer`) for a non-empty list of ASCII DNS names (use the IDNA A-label of an internationalized name), signed with the certificate's ECDSA P-256 private key. All names go in the Subject Alternative Name extension. The first name is also set as the Common Name when it fits in 64 characters. Throws `INVALID_KEY` if `key` is invalid.
+- `createCsr({ key, names })` returns a DER-encoded certificate signing request (`Buffer`) for a non-empty list of ASCII DNS names (use the IDNA A-label of an internationalized name), signed with the certificate's ECDSA P-256 or P-384 private key. All names go in the Subject Alternative Name extension. The first name is also set as the Common Name when it fits in 64 characters. Throws `INVALID_KEY` if `key` is invalid.
 - `certificateId(certificate)` returns the ARI identifier for a certificate (RFC 9773, section 4.1). Accepts a PEM string, a DER `Uint8Array`, or a PEM chain (uses the first certificate). Throws `INVALID_CERTIFICATE` if the certificate cannot be read or lacks a serial number or Authority Key Identifier.
 
 ### Retries
@@ -95,14 +95,14 @@ Every method that sends HTTP requests accepts a `signal` (`AbortSignal`). Once a
 
 All errors are instances of `AcmeError` with a `code` property:
 
-| Code                  | Meaning                                                                                                                                |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `REFUSED`             | CA responded with 4xx, such as a rejected identifier, rate limit, or unknown certificate                                               |
-| `UNAVAILABLE`         | CA responded with 5xx (`status` is set), could not be reached, or timed out past `requestTimeout` (`status` is `null`)                 |
-| `INVALID_RESPONSE`    | CA returned a response the client cannot use, such as an unexpected status, a missing required field, or an invalid renewal window     |
-| `ABORTED`             | Call was cancelled by `signal` (`name` is `'AbortError'`, `cause` is `signal.reason`)                                                  |
-| `INVALID_KEY`         | Key is not a readable ECDSA P-256 private key (rejected by `createAccount()` or thrown synchronously by `account()` and `createCsr()`) |
-| `INVALID_CERTIFICATE` | Certificate passed to `certificateId()` cannot be read, or has no serial number or Authority Key Identifier                            |
+| Code                  | Meaning                                                                                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REFUSED`             | CA responded with 4xx, such as a rejected identifier, rate limit, or unknown certificate                                                        |
+| `UNAVAILABLE`         | CA responded with 5xx (`status` is set), could not be reached, or timed out past `requestTimeout` (`status` is `null`)                          |
+| `INVALID_RESPONSE`    | CA returned a response the client cannot use, such as an unexpected status, a missing required field, or an invalid renewal window              |
+| `ABORTED`             | Call was cancelled by `signal` (`name` is `'AbortError'`, `cause` is `signal.reason`)                                                           |
+| `INVALID_KEY`         | Key is not a readable ECDSA P-256 or P-384 private key (rejected by `createAccount()` or thrown synchronously by `account()` and `createCsr()`) |
+| `INVALID_CERTIFICATE` | Certificate passed to `certificateId()` cannot be read, or has no serial number or Authority Key Identifier                                     |
 
 Each `AcmeError` also has:
 
@@ -116,7 +116,7 @@ This package is the ACME client of [Tenkai](https://tenkai.cloud), which uses it
 
 In practice:
 
-- **Keys:** ECDSA P-256 only, for both accounts and certificates. No RSA.
+- **Keys:** ECDSA P-256 and P-384 only, for both accounts and certificates. No RSA.
 - **Challenges:** `http-01` and `dns-01` only. No `tls-alpn-01`.
 - **Accounts:** creation only. No External Account Binding, key rollover, account updates, or deactivation.
 - **Certificates:** no revocation.

@@ -1,5 +1,5 @@
-import { createHash, type KeyObject } from 'node:crypto';
-import { privateKeyOf, type PrivateKey } from './crypto.js';
+import { createHash } from 'node:crypto';
+import { privateKeyOf, type PrivateKey, type SigningKey } from './crypto.js';
 import {
 	answeredChallenge,
 	authorization,
@@ -29,7 +29,7 @@ export interface CallOptions {
 }
 
 export interface NewAccountOptions extends CallOptions {
-	/** Account ECDSA P-256 private key. */
+	/** Account ECDSA P-256 or P-384 private key. */
 	key: PrivateKey;
 	/** Contact URIs for the account, such as `mailto:ops@example.com`. */
 	contact?: string[];
@@ -71,7 +71,7 @@ export class AcmeClient {
 
 	/**
 	 * Creates an account for `key`, or returns the existing account for that key. Rejects with `INVALID_KEY`
-	 * before making any request if `key` is not an ECDSA P-256 private key.
+	 * before making any request if `key` is not an ECDSA P-256 or P-384 private key.
 	 */
 	async createAccount(options: NewAccountOptions): Promise<Account> {
 		const key = privateKeyOf(options.key);
@@ -152,7 +152,7 @@ export class Account {
 	readonly #signer: Signer;
 
 	/** @internal Use `AcmeClient.createAccount()` or `AcmeClient.account()`. */
-	constructor(transport: Transport, key: KeyObject, url: string) {
+	constructor(transport: Transport, key: SigningKey, url: string) {
 		this.url = url;
 		this.#transport = transport;
 		this.#signer = new Signer(key, url);
