@@ -1,6 +1,6 @@
 {
 	"name": "@tenkaicloud/acme",
-	"version": "0.1.1",
+	"version": "0.2.0",
 	"description": "An ACME client for Node.js, on node:crypto and fetch, limited to what Tenkai needs",
 	"license": "MIT",
 	"repository": {
